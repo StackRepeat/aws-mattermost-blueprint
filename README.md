@@ -2,13 +2,21 @@
 
 [![Blueprint checks](https://github.com/StackRepeat/aws-mattermost-blueprint/actions/workflows/checks.yml/badge.svg)](https://github.com/StackRepeat/aws-mattermost-blueprint/actions/workflows/checks.yml)
 
-A small, hands-off [Mattermost](https://github.com/mattermost/mattermost) deployment
-for demonstrating the StackRepeat platform. **No required inputs, domain purchase,
-SSH keys, or manual server setup.** Deployment creates a public HTTPS URL, an
-administrator, and a private **StackRepeat Demo** team.
+Run a small, standalone [Mattermost](https://github.com/mattermost/mattermost)
+demo in an isolated AWS account. Terraform and a readiness hook configure a
+public HTTPS URL, a demo administrator and a private **StackRepeat Demo** team.
+No domain purchase or SSH keys are required.
 
-Built from [StackRepeat/aws-blueprint-template](https://github.com/StackRepeat/aws-blueprint-template)
-at `dc3bc288ea85603abc90efaf819e746a4b50eb8c`. One repository, one public blueprint.
+**This demo cannot run in a Stack Repeat AWS Workspace.** Mandatory Secure
+Foundation v1 accepts only the reviewed Sandbox Blueprint. This demo uses
+other sources and serves a public application through CloudFront. Its origin
+security group uses a prefix list that the policy cannot verify. Catalogue
+visibility, Team settings and Runtime upgrades cannot override these checks.
+
+Use [the standalone instructions](#run-without-the-platform) for a test
+account approved for public exposure and charges. To see which Workspace
+requests are supported, open **Documentation → Workspaces** in the Stack
+Repeat console.
 
 ## What it creates
 
@@ -39,68 +47,75 @@ CloudFront forwards cookies, authorization, query strings and WebSocket headers;
 application caching is disabled. Bootstrap closes public sign-ups before the
 first start and opens the proxy only after creating the admin and team.
 
-## Use in the public catalogue
+## Run without the platform
 
-| Field | Value |
-| --- | --- |
-| Source repository | `https://github.com/StackRepeat/aws-mattermost-blueprint` |
-| Release reference | `v0.1.2` (resolve and pin its commit when importing) |
-| Manifest | `stack-repeat-blueprint.json` |
-| Blueprint ID | `blueprint:mattermost-demo` |
-| Visibility | Public |
-| Terraform root | `terraform` |
-| Required inputs | None |
-| Workload URL output | `endpoint` |
+Use a disposable AWS test account authorised for EC2, networking, IAM, SSM
+and CloudFront. Check the [cost example](#cost) and agree who will
+[remove the demo](#remove-the-demo). Use synthetic data only. The origin
+connection uses HTTP and the instance has no backups.
 
-Import the repository manifest and publish a catalogue release pinned to its
-commit. Deploy in an **approved demo scope whose effective policies permit public
-HTTPS ingress**. Secure Foundation v1 does not support this public blueprint;
-its restrictions remain enforced.
+Use Terraform 1.15.8 or a later 1.15 patch, Python 3, the AWS CLI and an
+authorised AWS profile. Initial downloads need outbound access to Amazon
+Linux repositories, GitHub and Docker Hub. Run from this repository's root.
+The example uses US East (N. Virginia). Select an approved Region and check
+the caller identity before applying. Keep Terraform state in a protected
+location because it contains generated credentials.
 
-Automatic **Open workload** linking requires **AWS runtime v2.3.58 or later**.
-[Release v2.3.58](https://github.com/StackRepeat/aws-platform/tree/v2.3.58)
-includes [PR #72](https://github.com/StackRepeat/aws-platform/pull/72), which reads
-Terraform's non-sensitive `endpoint` output after a successful post hook.
-Upgrade the platform through the console so both the executor buildspec and
-runtime Lambda image are updated. Runtime `v2.3.57` predates the change. An older
-runtime still prints the real URL in build logs, but may attach its AWS Console
-fallback to the workload. See [runtime integration](docs/runtime-integration.md).
+```bash
+export AWS_REGION=us-east-1
+aws sts get-caller-identity
+terraform -chdir=terraform init
+terraform -chdir=terraform plan
+```
 
-The template's backend and provider Jinja files are preserved. The platform
-supplies the state backend, region and target-account role, and projects request
-inputs into Terraform. The provisioning role needs EC2/VPC, IAM, SSM and
-CloudFront permissions. Initial downloads require outbound access to Amazon
-Linux repositories, GitHub and Docker Hub.
+Review the proposed resources and charges. If the account, Region and plan
+are correct, review the plan shown by `apply` again before confirming.
+
+```bash
+terraform -chdir=terraform apply
+WORKLOAD_ACTION=create bash api_helpers/post-api-helpers.sh
+terraform -chdir=terraform output -raw endpoint
+```
+
+Allow roughly **10–20 minutes** for CloudFront, container downloads and
+startup. The hook waits for the public API. If it fails, the resources may
+still incur charges. See [Troubleshooting](#troubleshooting).
 
 ### Open and sign in
 
-1. Deploy the catalogue release. Allow roughly **10–20 minutes** for CloudFront,
-   container downloads and startup. The post hook waits for the public API and
-   fails the deployment if it never becomes healthy.
-2. Open the workload's `endpoint` URL and sign in as **`demo-admin`**.
-3. Retrieve the generated password from the workload account's SSM parameter
-   named by `admin_credentials_parameter`. Its JSON `password` field is the
-   login password. The parameter also contains the proxy token; keep it private.
+1. Use `terraform -chdir=terraform output -raw admin_credentials_parameter`
+   to identify the SSM SecureString parameter in the demo account.
+2. In the AWS console for the same account and Region, open Systems Manager
+   → Parameter Store. Find that parameter, reveal its value privately and use
+   the JSON `password` field for the initial administrator password. The parameter also contains the origin token.
+   Keep both values out of shared screens, logs and support requests.
+3. Open the HTTPS `endpoint` and sign in as `demo-admin`. Change the password
+   before sharing the demo. SSM retains the initial password.
 
-For example, using an authorized AWS profile for that workload account:
+Public registration, plugins/calls, email notifications and email verification
+are disabled. Create additional users through the administrator or local
+`mmctl`. SMTP is unavailable for invitations or password recovery.
+
+### Remove the demo
+
+Confirm the account, Region and original state. Review the proposed deletions
+before accepting. Destruction deletes all demo data. Stopping the instance
+alone leaves disk and public IP charges.
 
 ```bash
-aws ssm get-parameter \
-  --region "$(terraform -chdir=terraform output -raw aws_region)" \
-  --name "$(terraform -chdir=terraform output -raw admin_credentials_parameter)" \
-  --with-decryption --query Parameter.Value --output text | jq -r .password
+terraform -chdir=terraform destroy
 ```
 
-The password is never a Terraform output or printed in deployment logs. Terraform
-state does contain generated secrets, so keep the platform's protected backend.
-Public registration, plugins/calls, email notifications and email verification
-are disabled for this demo. Create any additional users through the administrator
-or local `mmctl`; SMTP is not configured for invitations or password recovery.
+CloudFront removal can take several minutes. Verify the distribution,
+instance, disk, IP, parameters and networking were removed. Keep any remaining
+state private. Never commit state, generated credentials, backend or provider
+files, or populated variable files.
 
 ## Cost
 
-Approximate **US East (N. Virginia), Linux On-Demand**, 730 hours/month, before
-tax and traffic, checked September 2026:
+This **September 2026** example assumes US East (N. Virginia), Linux
+On-Demand and 730 hours per month before tax and traffic. Check current
+prices for your Region before applying.
 
 | Resource | Approximate monthly cost |
 | --- | ---: |
@@ -109,18 +124,15 @@ tax and traffic, checked September 2026:
 | 30 GiB gp3 at $0.08/GiB-month | $2.40 |
 | **Baseline** | **$19.77/month** |
 
-Roughly **$0.03/hour** while deployed. Region prices vary. CloudFront requests
-and transfer, EC2 egress, and any account/platform baseline services are additional;
-small demos may fit available CloudFront free allowances. No free allowance is
-assumed in the baseline above. Sources: [EC2 T3a](https://aws.amazon.com/ec2/instance-types/t3/),
+This example works out to roughly **$0.03/hour** before CloudFront requests,
+data transfer, EC2 egress and other account services. It assumes no free
+allowance. Check [EC2 T3a](https://aws.amazon.com/ec2/instance-types/t3/),
 [public IPv4](https://aws.amazon.com/vpc/pricing/), [EBS](https://aws.amazon.com/ebs/pricing/),
-[CloudFront](https://aws.amazon.com/cloudfront/pricing/).
+and [CloudFront](https://aws.amazon.com/cloudfront/pricing/) for details.
 
 CPU credit mode is `standard` to avoid surplus credit charges. Sustained activity
 can be throttled. Logs rotate locally, and the demo uses one server without
-autoscaling. **Destroy the workload when the demo ends**: stopping only the
-instance leaves disk and public-IP charges. Destroy also removes the distribution,
-disk, IP, parameters and networking; CloudFront removal can take several minutes.
+autoscaling. [Remove the demo](#remove-the-demo) when finished.
 
 ## Inputs and outputs
 
@@ -139,47 +151,35 @@ supported by this implementation.
 
 ## Lifecycle and demo limits
 
-**Create:** installs Docker and Nginx, verifies the pinned Compose download,
+**Creation.** The bootstrap installs Docker and Nginx, verifies the pinned Compose download,
 waits for its CloudFront URL in SSM, generates a local database password, starts
 the containers, creates the administrator/team, then enables public access.
 Bootstrap retries transient failures and runs again after reboots. Containers
 restart automatically after process exits or host restarts.
 
-**Update:** the catalogue does not advertise an update operation because the
-current workload runtime supports create and destroy. Standalone Terraform can
-resize the instance while preserving the root disk; a newly released AMI alone
+**Updates.** The [Blueprint manifest](stack-repeat-blueprint.json) declares
+create and destroy only for this example. Standalone Terraform can
+resize the instance while preserving the root disk. A newly released AMI alone
 does not silently replace the server.
 Changing the bootstrap or image pins **replaces the instance and resets demo
 data**. Inspect the plan before updating. A new release is not an automatic
 in-place database migration.
 
-**Destroy:** deletes the instance, all local messages/uploads/database data and
-the rest of this blueprint's resources. There are no retained backups.
+**Destruction.** Terraform removes the instance, all local messages, uploads
+and database data, and the rest of this Blueprint's resources. There are no retained backups.
 
 This is for short, low-traffic demonstrations. It has one failure domain,
 local storage, no backups, no managed application upgrades, and no production
-availability commitment. Reboots preserve data; instance replacement and destroy
-do not. Change the initial password after retrieval if the demo will be shared.
-The SSM credential remains the initial password if it is later changed in the UI.
+availability commitment. Reboots preserve data. Replacing or destroying the
+instance erases it.
 
-## Run without the platform
+## Blueprint reference
 
-With Terraform 1.15.8 or a later 1.15 patch, AWS CLI credentials for a suitable test account, and an
-approved region:
-
-```bash
-export AWS_REGION=us-east-1
-terraform -chdir=terraform init
-terraform -chdir=terraform apply
-WORKLOAD_ACTION=create bash api_helpers/post-api-helpers.sh
-terraform -chdir=terraform output -raw endpoint
-
-# Clean up when finished; deletes demo data.
-terraform -chdir=terraform destroy
-```
-
-Do not commit generated state, provider/backend files or populated variable files.
-The readiness hook requires Python 3 and uses only its standard library.
+This project was built from the public
+[AWS Blueprint template](https://github.com/StackRepeat/aws-blueprint-template).
+Its manifest describes `blueprint:mattermost-demo` with public visibility.
+The [endpoint handoff](docs/runtime-integration.md) documents the original
+integration contract and how the standalone readiness check works.
 
 ## Troubleshooting
 
@@ -206,9 +206,9 @@ make smoke-docker # Real pinned images: bootstrap, login, registration block and
 
 `make test` creates no AWS resources and is run by GitHub Actions. The opt-in
 Docker smoke test creates and removes its own temporary containers/volumes.
-These checks verify the configuration and application bootstrap; a real AWS
-deployment is still needed to validate account permissions, quotas, CloudFront
-propagation and end-to-end platform execution.
+These checks verify the configuration and application bootstrap. Only an
+authorised standalone AWS test can validate account permissions, quotas
+and CloudFront propagation. The checks confer no Workspace approval.
 
 ## License
 

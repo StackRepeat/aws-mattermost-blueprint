@@ -1,0 +1,64 @@
+name: Documentation review
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: documentation-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  documentation:
+    name: Documentation impact
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check the PR diff and documentation decision
+        shell: bash
+        run: |
+          python3 -I - <<'PY'
+          import json, os, re, subprocess, sys
+          from pathlib import Path
+
+          pr = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())["pull_request"]
+          # Use the PR merge base, including changes beyond the API file limit.
+          diff = subprocess.check_output([
+              "git", "diff", "--no-ext-diff", "--no-renames", "--numstat", "-z",
+              "--diff-filter=AM", pr["base"]["sha"] + "..." + pr["head"]["sha"], "--",
+          ])
+          paths = set()
+          for row in diff.split(b"\0"):
+              if row:
+                  added, removed, path = row.split(b"\t", 2)
+                  if added.isdigit() and (int(added) or int(removed)):
+                      paths.add(os.fsdecode(path))
+
+          def guide(path):
+              return (path.endswith(".md") and Path(path).name.lower() != "agents.md"
+                      and ".github" not in Path(path).parts)
+
+          if any(map(guide, paths)):
+              print("Documentation changed. Review the affected journeys and recovery steps.")
+              sys.exit(0)
+
+          # Treat the body as data. Do not log it or interpolate it into the shell.
+          body = re.sub(r"<!--.*?(?:-->|\Z)", "", pr.get("body") or "", flags=re.S)
+          for line in body.splitlines():
+              reason = line.strip().removeprefix("Docs unchanged because ")
+              if (reason != line.strip() and len(reason) >= 20 and len(reason.split()) >= 4
+                      and not re.match(r"(?i)(?:todo|tbd|n/a|<|\[|\.\.\.)", reason)):
+                  print("The PR explains why the documentation remains accurate. Verify the reason in review.")
+                  sys.exit(0)
+          print("::error::Update the relevant guide or add a line to the PR description starting "
+                "with 'Docs unchanged because ' followed by a specific reason (4+ words, 20+ characters). "
+                "See AGENTS.md. Editing the description reruns this check.")
+          sys.exit(1)
+          PY
