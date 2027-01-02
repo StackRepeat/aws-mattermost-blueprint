@@ -14,6 +14,8 @@ concurrency:
 jobs:
   documentation:
     name: Documentation impact
+    # A bot may edit a merged PR after GitHub removes its comparison ref.
+    if: github.event.action != 'edited' || github.event.pull_request.merged != true
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
